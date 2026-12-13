@@ -149,13 +149,18 @@ def dense_rank(question, rows, store, provider):
     if not rows:
         return []
     pending = [row for row in rows if row["vector"] is None]
-    for start in range(0, len(pending), 32):
+    first_batch = pending[:31]
+    query, *vectors = provider.embed([question, *(row["text"] for row in first_batch)])
+    if first_batch:
+        store.save_vectors(provider.embedding_model, first_batch, vectors)
+        for row, vector in zip(first_batch, vectors):
+            row["vector"] = vector
+    for start in range(len(first_batch), len(pending), 32):
         batch = pending[start : start + 32]
         vectors = provider.embed([row["text"] for row in batch])
         store.save_vectors(provider.embedding_model, batch, vectors)
         for row, vector in zip(batch, vectors):
             row["vector"] = vector
-    query, = provider.embed([question])
     ranked = []
     for row in rows:
         vector = row["vector"]

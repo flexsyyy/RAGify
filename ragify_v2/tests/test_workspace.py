@@ -69,8 +69,9 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertIn("cabinet seven", answer["answer"])
                 citation, = answer["evidence"]
                 self.assertEqual((citation["document_id"], citation["page"]), (second_id, 2))
-        # First dense query embeds regions and question. Hybrid reuses stored regions.
-        self.assertEqual(len(self.provider.embedded_batches), 3)
+        # Dense embeds regions with the question. Hybrid only embeds the question.
+        self.assertEqual(len(self.provider.embedded_batches), 2)
+        self.assertEqual(len(self.provider.embedded_batches[-1]), 1)
         x0, y0, x1, y1 = citation["bbox"]
         self.assertTrue(0 < x0 < x1 < 1 and 0 < y0 < y1 < 1)
         image = self.client.get("/v2/documents/" + second_id + "/pages/2")
