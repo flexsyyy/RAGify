@@ -38,6 +38,14 @@ class Store:
                     page INTEGER NOT NULL, bbox TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS region_document ON regions(document_id);
+                CREATE INDEX IF NOT EXISTS region_page ON regions(document_id, page);
+                CREATE TABLE IF NOT EXISTS page_reviews (
+                    document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+                    page INTEGER NOT NULL, revision INTEGER NOT NULL,
+                    kind TEXT NOT NULL, original TEXT NOT NULL, text TEXT NOT NULL,
+                    model TEXT NOT NULL, region_id TEXT UNIQUE,
+                    PRIMARY KEY(document_id, page, revision)
+                );
                 CREATE TABLE IF NOT EXISTS embeddings (
                     region_id TEXT REFERENCES regions(id) ON DELETE CASCADE,
                     model TEXT NOT NULL, vector TEXT NOT NULL,
@@ -90,7 +98,9 @@ class Store:
     def documents(self, workspace):
         with self.connect() as db:
             return [dict(row) for row in db.execute("""
-                SELECT id, name, status, pages, error, job AS job_id
+                SELECT id, name, status, pages, error, job AS job_id,
+                       pages - (SELECT COUNT(DISTINCT page) FROM regions
+                                WHERE document_id=documents.id) AS unread_pages
                 FROM documents WHERE workspace=? ORDER BY rowid DESC
             """, (workspace,))]
 
@@ -107,6 +117,55 @@ class Store:
                 SELECT pdf, pages FROM documents WHERE workspace=? AND id=?
             """, (workspace, document)).fetchone()
 
+    def review(self, workspace, document, page):
+        with self.connect() as db:
+            return db.execute("""
+                SELECT r.revision, r.original, r.text, r.kind, r.model, r.region_id,
+                       EXISTS(SELECT 1 FROM regions WHERE document_id=d.id AND page=?) AS searchable
+                FROM documents d LEFT JOIN page_reviews r ON d.id=r.document_id AND r.page=?
+                WHERE d.workspace=? AND d.id=? AND d.status='ready' AND ? BETWEEN 1 AND d.pages
+                ORDER BY r.revision DESC LIMIT 1
+            """, (page, page, workspace, document, page)).fetchone()
+
+    def save_review(self, workspace, document, page, expected, kind, original, text, model):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("""
+                SELECT COALESCE(MAX(r.revision), 0) AS revision, d.id
+                FROM documents d LEFT JOIN page_reviews r ON d.id=r.document_id AND r.page=?
+                WHERE d.workspace=? AND d.id=? AND d.status='ready' AND ? BETWEEN 1 AND d.pages
+                GROUP BY d.id
+            """, (page, workspace, document, page)).fetchone()
+            if not current or current["revision"] != expected:
+                return None
+            # Each edit gets a fresh ID. Cascading deletes invalidate old cached embeddings.
+            db.execute("""
+                DELETE FROM regions WHERE document_id=? AND page=? AND kind IN ('transcript','description')
+            """, (document, page))
+            # Split long reviews before embedding so a match near the end reaches generation.
+            parts = []
+            while len(text) > 1250:
+                boundary = text.rfind(" ", 900, 1250)
+                boundary = boundary if boundary > 0 else 1250
+                parts.append(text[:boundary])
+                text = text[boundary:]
+            parts.append(text)
+            region = uuid4().hex
+            db.executemany("INSERT INTO regions VALUES (?, ?, ?, ?, ?, ?)", (
+                (region if index == 0 else uuid4().hex, document, page, "[0,0,1,1]", part, kind)
+                for index, part in enumerate(parts)
+            ))
+            db.execute("INSERT INTO page_reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (document, page, expected + 1, kind, original, "".join(parts), model, region))
+            return expected + 1
+
+    def current_ids(self, ids):
+        with self.connect() as db:
+            return {row[0] for row in db.execute(
+                "SELECT id FROM regions WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),),
+            )}
+
     def delete(self, workspace, document):
         with self.connect() as db:
             return db.execute(
@@ -117,14 +176,18 @@ class Store:
         with self.connect() as db:
             rows = db.execute("""
                 SELECT r.id AS evidence_id, r.document_id, r.page, r.bbox, r.text, r.kind,
-                       d.name AS document_name, e.vector
+                       d.name AS document_name, e.vector,
+                       CASE WHEN r.kind IN ('transcript', 'description') THEN
+                           (SELECT MAX(revision) FROM page_reviews
+                            WHERE document_id=r.document_id AND page=r.page)
+                       ELSE 1 END AS revision
                 FROM regions r JOIN documents d ON d.id=r.document_id
                 LEFT JOIN embeddings e ON r.id=e.region_id AND e.model=?
                 WHERE d.workspace=? AND d.status='ready'
                     AND d.id IN (SELECT value FROM json_each(?))
             """, (embedding_model, workspace, json.dumps(selected)))
             return [
-                {**dict(row), "bbox": json.loads(row["bbox"]), "revision": 1,
+                {**dict(row), "bbox": json.loads(row["bbox"]),
                  "vector": json.loads(row["vector"]) if row["vector"] else None}
                 for row in rows
             ]

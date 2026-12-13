@@ -1,6 +1,6 @@
 # RAGIFY V2 diagrams and wireframes
 
-[Quick start](../RAGIFY-V2-SETUP.md) · [Implementation roadmap](../RAGIFY-V2.md)
+[Quick start](../../README.md#run-locally)
 
 These diagrams describe the local V2 workspace. The wireframes illustrate example interface states. The proposed note-review screen is marked separately.
 
@@ -48,7 +48,7 @@ The citation links to a document and one-based page number. The backend rasteriz
 
 ![Microphone recording goes through Smallest Pulse to an editable transcript, and a cited answer can be synthesized by Smallest Lightning](voice-flow.png)
 
-Voice uses short, explicit actions. The transcript returns to the question composer for review. Read aloud synthesizes up to 4,000 characters of the answer. Playback can be cleared, and a failed voice request leaves text chat available. Provider behavior has been checked with mocks. Live account and microphone testing remain pending. See the [voice setup](../RAGIFY-V2-SETUP.md#enable-smallest-ai-voice).
+Voice uses short, explicit actions. The transcript returns to the question composer for review. Read aloud synthesizes up to 4,000 characters of the answer. Playback can be cleared, and a failed voice request leaves text chat available. Provider behavior has been checked with mocks. Live account and microphone testing remain pending. See the [voice setup](../../README.md#run-locally).
 
 ### Data model
 
@@ -74,7 +74,7 @@ The `documents` row owns the source PDF and job status. Each region contains tex
 
 ![Proposed screen placing a handwriting transcription and a reference passage side by side with an OCR review prompt](wireframe-note-review.png)
 
-The planned review workflow lets the user correct a transcription before comparing it with a reference. A confirmed finding could supply a viva question with a citation. The design is part of the [V2 roadmap](../RAGIFY-V2.md).
+Users can correct a whole-page transcription before indexing it. The side-by-side verification view shown here is a proposed extension.
 
 ## Update the images
 

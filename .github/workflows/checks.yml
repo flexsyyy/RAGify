@@ -1,0 +1,19 @@
+name: Workspace checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build --wait
+      - run: docker compose exec -T api python -m unittest discover -s ragify_v2/tests -v
+      - name: Verify frontend and API proxy
+        run: |
+          curl --retry 10 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:3001/ -o /tmp/workspace.html
+          grep -q 'Ask your documents' /tmp/workspace.html
+          curl -fsS http://127.0.0.1:3001/api/ragify/health | grep -q '"ready"'
+      - if: always()
+        run: docker compose down

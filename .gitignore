@@ -96,6 +96,8 @@ coverage.xml
 *.backup
 
 # RAGIFY V2 local services and data
+/docs/RAGIFY-V2.md
+/docs/RAGIFY-V2-SETUP.md
 .ragify-v2/
 .ragify-v2-deps/
 .ragify-npm-cache/

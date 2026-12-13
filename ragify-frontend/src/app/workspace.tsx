@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { useVoice } from "./voice";
+import PageReview from "./page-review";
 import "./workspace.css";
 
 const api = "/api/ragify";
@@ -16,6 +17,7 @@ type Document = {
   name: string;
   status: "queued" | "extracting" | "indexing" | "ready" | "failed";
   pages: number | null;
+  unread_pages: number | null;
   error: string | null;
 };
 type Evidence = {
@@ -66,6 +68,7 @@ export default function Workspace() {
   const [uploadError, setUploadError] = useState("");
   const [queryError, setQueryError] = useState("");
   const [lab, setLab] = useState(false);
+  const [compare, setCompare] = useState(false);
   const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const activeQuery = useRef<AbortController | null>(null);
@@ -148,6 +151,7 @@ export default function Workspace() {
   async function ask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!question.trim() || busy || backend === "offline") return;
+    if (compare && (ready.length < 2 || ready.length > 5)) return;
     voice.reset();
     const controller = new AbortController();
     activeQuery.current = controller;
@@ -159,7 +163,7 @@ export default function Workspace() {
     try {
       const next = await request<Result>("/query", {
         method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ document_ids: ready.map(doc => doc.id), question: question.trim(), mode }),
+        body: JSON.stringify({ document_ids: ready.map(doc => doc.id), question: question.trim(), mode, compare }),
       });
       if (!controller.signal.aborted) setResult(next);
     } catch (error) {
@@ -213,7 +217,8 @@ export default function Workspace() {
                   setPreview({ documentId: doc.id, page: 1 });
                 }}>
                 <strong>{doc.name}</strong>
-                <span>{doc.status === "ready" ? doc.pages + (doc.pages === 1 ? " page" : " pages") :
+                <span>{doc.status === "ready" && doc.unread_pages ? doc.unread_pages + " to review" :
+                  doc.status === "ready" ? doc.pages + (doc.pages === 1 ? " page" : " pages") :
                   doc.error ?? doc.status}</span>
               </button>
               <button className="icon-button delete-document" aria-label={"Remove " + doc.name}
@@ -239,8 +244,9 @@ export default function Workspace() {
               {!lastQuestion ? (
                 <div className="empty-research">
                   <div className="research-icon"><Search size={33} strokeWidth={1.45}/></div>
-                  <h1>Ask your documents.</h1>
-                  <p>Upload PDFs, select your sources, and ask a question. Open a citation to see the original passage in context.</p>
+                  <h1>{compare ? "Compare your sources." : "Ask your documents."}</h1>
+                  <p>{compare ? "Choose two to five PDFs. Each source must support a citation before a comparison is returned." :
+                    "Select PDFs to search, or open a page to transcribe a scan or describe a diagram."}</p>
                   <button onClick={() => input.current?.click()}>Add a document <ArrowRight size={16}/></button>
                 </div>
               ) : (
@@ -286,6 +292,12 @@ export default function Workspace() {
               )}
             </div>
             <form className="composer" onSubmit={ask}>
+              <div className="research-modes">
+                {[false, true].map(value => <button type="button" key={String(value)}
+                  aria-pressed={compare === value}
+                  onClick={() => { clearAnswer(); setCompare(value); }}>{value ? "Compare" : "Ask"}</button>)}
+                {compare && <small>Select 2–5 PDFs</small>}
+              </div>
               <label className="sr-only" htmlFor="question">Question</label>
               <textarea id="question" placeholder="Ask about your selected PDFs…" value={question}
                 maxLength={2000} onChange={event => setQuestion(event.target.value)}
@@ -323,7 +335,8 @@ export default function Workspace() {
                   <option value="sparse">Keyword</option><option value="dense">Semantic</option>
                   <option value="hybrid">Hybrid</option>
                 </select>
-                <button type="submit" aria-label="Ask question" disabled={!question.trim() || busy || backend === "offline"}>
+                <button type="submit" aria-label="Ask question" disabled={!question.trim() || busy || backend === "offline" ||
+                  (compare && (ready.length < 2 || ready.length > 5))}>
                   <ArrowUp size={19}/>
                 </button>
               </div>
@@ -364,14 +377,21 @@ export default function Workspace() {
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={api + "/documents/" + open.id + "/pages/" + preview.page}
                       alt={open.name + ", page " + preview.page}/>
-                    {preview.evidence && (() => {
+                    {preview.evidence && !["description","transcript"].includes(preview.evidence.kind) && (() => {
                       const [left, top, right, bottom] = preview.evidence.bbox;
                       return <span className="pdf-highlight" aria-label="Cited region"
                         style={{ left: left * 100 + "%", top: top * 100 + "%",
                           width: (right - left) * 100 + "%", height: (bottom - top) * 100 + "%" }}/>;
                     })()}
                   </div>
-                  {preview.evidence && <blockquote>{preview.evidence.text}</blockquote>}
+                  {preview.evidence && <blockquote>
+                    {["description", "transcript"].includes(preview.evidence.kind) &&
+                      <strong>Reviewed {preview.evidence.kind} · Whole page<br/></strong>}
+                    {preview.evidence.text}
+                  </blockquote>}
+                  <PageReview key={open.id + "/" + preview.page}
+                    url={api + "/documents/" + open.id + "/pages/" + preview.page}
+                    onSaved={() => { clearAnswer(); setPreview({ documentId: open.id, page: preview.page }); }}/>
                 </div>
               </>
             ) : (

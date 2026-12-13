@@ -1,0 +1,27 @@
+name: ragify-v2
+services:
+  api:
+    build: ./ragify_v2
+    environment:
+      RAGIFY_OLLAMA_URL: http://host.docker.internal:11434
+      RAGIFY_CHAT_MODEL: ${RAGIFY_CHAT_MODEL:-qwen2.5:7b}
+      RAGIFY_EMBED_MODEL: ${RAGIFY_EMBED_MODEL:-bge-m3:latest}
+      RAGIFY_VISION_MODEL: ${RAGIFY_VISION_MODEL:-gemma3:4b}
+      RAGIFY_ANSWER_MODE: ${RAGIFY_ANSWER_MODE:-ollama}
+      SMALLEST_API_KEY: ${SMALLEST_API_KEY:-}
+    volumes:
+      - library:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/v2/health',timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  web:
+    build: ./ragify-frontend
+    ports:
+      - "127.0.0.1:${RAGIFY_WEB_PORT:-3001}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  library:

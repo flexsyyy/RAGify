@@ -90,6 +90,41 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(self.query([second_id]).json()["status"], "insufficient_evidence")
         self.assertEqual(self.client.get("/v2/documents/" + second_id + "/pages/2").status_code, 404)
 
+    def test_review_requires_confirmation_and_guarded_revisions(self):
+        with pymupdf.open() as document:
+            document.new_page()
+            item = self.upload("scan.pdf", document.tobytes())
+        doc = item["document_id"]
+        url = f"/v2/documents/{doc}/pages/1"
+        self.assertFalse(self.client.get(url + "/review").json()["searchable"])
+        with patch.object(self.provider, "read_page", return_value="Cobalt in cabinet eight"):
+            draft = self.client.post(url + "/analyze?kind=transcript").json()
+        self.assertEqual(self.query([doc]).json()["status"], "insufficient_evidence")
+        edit = {**draft, "original": draft["text"], "kind": "transcript", "revision": 0,
+                "text": "Introduction " * 150 + "Cobalt in cabinet seven"}
+        self.assertEqual(self.client.put(url + "/review", json=edit).json()["revision"], 1)
+        self.assertIn("cabinet seven", self.query([doc]).json()["answer"])
+        self.assertEqual(self.client.put(url + "/review", json=edit).status_code, 409)
+        edit.update(revision=1, text="Copper in cabinet seven")
+        self.assertEqual(self.client.put(url + "/review", json=edit).json()["revision"], 2)
+        self.assertEqual(self.query([doc]).json()["status"], "insufficient_evidence")
+        self.assertEqual(self.client.get(url + "/review").json()["original"], draft["text"])
+        self.client.delete("/v2/documents/" + doc)
+        self.assertEqual(self.client.get(url + "/review").status_code, 404)
+
+    def test_comparison_requires_coverage_of_all_selected_documents(self):
+        ids = [self.upload(f"{n}.pdf", pdf(f"Cobalt in cabinet {n}"))["document_id"] for n in (7, 9)]
+        payload = {"document_ids": ids, "question": "Where is cobalt?", "compare": True}
+        # The fake provider normally cites only the first document.
+        incomplete = self.client.post("/v2/query", json=payload).json()
+        self.assertEqual(incomplete["status"], "insufficient_evidence")
+        self.assertEqual(incomplete["evidence"], [])
+        def cite_all(question, evidence):
+            return [{"text": row["text"], "sources": [row["evidence_id"]]} for row in evidence]
+        with patch.object(self.provider, "answer", side_effect=cite_all):
+            complete = self.client.post("/v2/query", json=payload).json()
+            self.assertEqual({row["document_id"] for row in complete["evidence"]}, set(ids))
+
     def test_provider_failure_is_distinct_from_empty_retrieval(self):
         item = self.upload("test.pdf", pdf("A cobalt specimen."))
         self.provider.answer = lambda question, evidence: Ollama.answer(self.provider, question, evidence)

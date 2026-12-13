@@ -28,6 +28,15 @@ class Query(BaseModel):
     document_ids: list[str] = Field(max_length=100)
     question: str = Field(min_length=1, max_length=2000)
     mode: Literal["sparse", "dense", "hybrid"] = "sparse"
+    compare: bool = False
+
+
+class PageReview(BaseModel):
+    revision: int = Field(ge=0)
+    kind: Literal["transcript", "description"]
+    original: str = Field(max_length=16000)
+    text: str = Field(min_length=1, max_length=16000)
+    model: str = Field(max_length=120)
 
 
 def check_workspace(workspace):
@@ -68,6 +77,7 @@ def create_app(path: Path, provider: Ollama, passages_only: bool = False,
             "status": "ready",
             "answer_mode": "passages" if passages_only else "ollama",
             "voice_enabled": speech.enabled,
+            "vision_model": provider.vision_model,
         }
 
     @app.get("/v2/workspaces/{workspace}/documents")
@@ -105,6 +115,31 @@ def create_app(path: Path, provider: Ollama, passages_only: bool = False,
             png = render_page(row["pdf"], page)
         return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
+    @app.get("/v2/documents/{document}/pages/{page}/review")
+    def review(document: str, page: int):
+        current = store.review(WORKSPACE, document, page)
+        if not current:
+            raise HTTPException(404, "Page not found.")
+        return dict(current)
+
+    @app.post("/v2/documents/{document}/pages/{page}/analyze")
+    def analyze(document: str, page: int, kind: Literal["transcript", "description"]):
+        image = preview(document, page)
+        try:
+            return {"text": provider.read_page(image.body, kind), "model": provider.vision_model}
+        except ProviderError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.put("/v2/documents/{document}/pages/{page}/review")
+    def confirm(document: str, page: int, edit: PageReview):
+        if not edit.text.strip():
+            raise HTTPException(422, "Enter page text before confirming.")
+        revision = store.save_review(WORKSPACE, document, page, edit.revision, edit.kind,
+                                     edit.original, edit.text.strip(), edit.model)
+        if revision is None:
+            raise HTTPException(409, "Page changed or removed. Reopen the page before editing.")
+        return {"revision": revision}
+
     @app.delete("/v2/documents/{document}", status_code=204)
     def delete(document: str):
         if not store.delete(WORKSPACE, document):
@@ -118,14 +153,27 @@ def create_app(path: Path, provider: Ollama, passages_only: bool = False,
         if not question:
             raise HTTPException(422, "Enter a question.")
         started = perf_counter()
+        selected = list(dict.fromkeys(request.document_ids))
+        if request.compare and not 2 <= len(selected) <= 5:
+            raise HTTPException(422, "Select two to five documents to compare.")
         model = provider.embedding_model if request.mode != "sparse" else None
         rows = store.evidence(WORKSPACE, request.document_ids, model)
         trace = {"id": uuid4().hex, "mode": request.mode, "regions_considered": len(rows),
                  "model": "Extracted passages" if passages_only else provider.chat_model}
         try:
             sparse = sparse_rank(question, rows)[:20] if request.mode != "dense" else []
-            dense = dense_rank(question, rows, store, provider)[:20] if model else []
+            semantic = dense_rank(question, rows, store, provider) if model else []
+            dense = semantic[:20]
             ranked = (fuse([sparse, dense]) if request.mode == "hybrid" else sparse or dense)[:5]
+            if request.compare:
+                ranked = []
+                for document in selected:
+                    group = [row for row in rows if row["document_id"] == document]
+                    keywords = sparse_rank(question, group)[:20] if request.mode != "dense" else []
+                    vectors = [hit for hit in semantic if hit[0]["document_id"] == document][:20] if model else []
+                    hits = fuse([keywords, vectors]) if request.mode == "hybrid" else keywords or vectors
+                    ranked.extend(hits[:1])
+                trace["matched_documents"] = len(ranked)
             evidence = [
                 {key: value for key, value in row.items() if key != "vector"} | {"score": score}
                 for row, score in ranked
@@ -133,24 +181,32 @@ def create_app(path: Path, provider: Ollama, passages_only: bool = False,
             trace.update(sparse_candidates=len(sparse), dense_candidates=len(dense),
                          retrieval_ms=round((perf_counter() - started) * 1000, 1))
             claims = []
-            if evidence:
+            if evidence and (not request.compare or len(evidence) == len(selected)):
                 if passages_only:
-                    claims = [{"text": evidence[0]["text"], "sources": [evidence[0]["evidence_id"]]}]
+                    claims = [{"text": item["text"], "sources": [item["evidence_id"]]}
+                              for item in (evidence if request.compare else evidence[:1])]
                 else:
-                    claims = provider.answer(question, evidence)
+                    prompt = ("Compare the supplied documents on this question. Cite each document "
+                              "you discuss and explain differences only when supported. " + question
+                              if request.compare else question)
+                    claims = provider.answer(prompt, evidence)
         except ProviderError as exc:
             raise HTTPException(503, str(exc)) from exc
         # A document deleted while the model was running cannot appear in the response.
-        ready = {doc["id"] for doc in store.documents(WORKSPACE) if doc["status"] == "ready"}
-        evidence = [row for row in evidence if row["document_id"] in ready]
+        current = store.current_ids([row["evidence_id"] for row in evidence])
+        evidence = [row for row in evidence if row["evidence_id"] in current]
         available = {row["evidence_id"] for row in evidence}
         claims = [claim for claim in claims if set(claim["sources"]) <= available]
         cited = {source for claim in claims for source in claim["sources"]}
+        if request.compare and len(cited) != len(selected):
+            cited.clear()
+            claims = []
         trace["total_ms"] = round((perf_counter() - started) * 1000, 1)
         return {
             "status": "answered" if claims else "insufficient_evidence",
             "answer": "\n\n".join(claim["text"] for claim in claims) or (
                 "Select at least one indexed document." if not request.document_ids
+                else "I couldn't support a comparison across all selected documents." if request.compare
                 else "I couldn't find evidence that answers this question in the selected documents."
             ),
             "claims": claims,
@@ -165,8 +221,9 @@ app = create_app(
     Path(os.getenv("RAGIFY_DATA_DIR", ".ragify-v2")) / "workspace.sqlite3",
     Ollama(
         os.getenv("RAGIFY_OLLAMA_URL", "http://127.0.0.1:11434"),
-        os.getenv("RAGIFY_CHAT_MODEL", "llama3.2"),
-        os.getenv("RAGIFY_EMBED_MODEL", "nomic-embed-text"),
+        os.getenv("RAGIFY_CHAT_MODEL", "qwen2.5:7b"),
+        os.getenv("RAGIFY_EMBED_MODEL", "bge-m3:latest"),
+        os.getenv("RAGIFY_VISION_MODEL", "gemma3:4b"),
     ),
     passages_only=os.getenv("RAGIFY_ANSWER_MODE") == "passages",
     voice=SmallestVoice(
