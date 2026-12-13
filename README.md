@@ -2,6 +2,8 @@
 
 A modern, high-performance RAG (Retrieval-Augmented Generation) application built with React + Next.js frontend and FastAPI backend, optimized for Intel UHD 620 GPU performance.
 
+**RAGIFY V2** is available as a local research workspace with scoped retrieval and visual citations. See the [V2 setup and implementation status](docs/RAGIFY-V2-SETUP.md). The original setup is below.
+
 ## ✨ Features
 
 ### 🎨 **Modern Frontend (React + Next.js 15)**
