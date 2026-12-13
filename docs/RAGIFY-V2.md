@@ -2,6 +2,8 @@
 
 **Product plan and engineering handoff for SOL** · 13 December 2026 · Planning only
 
+The [setup guide](RAGIFY-V2-SETUP.md) describes the current build. The V1 paths in the source map refer to Git history. The last pre-cleanup revision is `52f835f`.
+
 RAGIFY is a research workspace with a student mode. Its signature task is to check a handwritten claim against a textbook, show both passages, explain the discrepancy aloud and ask a follow-up question that tests the correction.
 
 **Start here, SOL.** Once asked to implement, begin with [M0 and M1](#delivery-plan). Demonstrate a question answered from the second of two PDFs with a clickable highlight on the correct page. This proves the document lifecycle, retrieval scope and evidence model before adding voice or verification. Keep the original projects runnable wherever possible and record any existing failures.
